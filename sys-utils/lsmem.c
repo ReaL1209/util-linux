@@ -73,6 +73,8 @@ struct lsmem {
 	int			memconfig_ndirs;
 	struct memory_block	*blocks;
 	int			nblocks;
+	struct memory_block	*map_blocks;
+	int			nmap_blocks;
 	uint64_t		block_size;
 	uint64_t		mem_online;
 	uint64_t		mem_offline;
@@ -95,7 +97,8 @@ struct lsmem {
 				split_by_config,
 				have_zones,
 				have_memconfig,
-				annotate_headers;
+				annotate_headers,
+				want_map_svg;
 };
 
 
@@ -402,6 +405,195 @@ done:
 	ul_unref_path(pc);
 }
 
+static const char *memory_state_name(int state)
+{
+        switch (state) {
+        case MEMORY_STATE_ONLINE:
+                return "online";
+        case MEMORY_STATE_OFFLINE:
+                return "offline";
+        case MEMORY_STATE_GOING_OFFLINE:
+                return "going-offline";
+        default:
+                return "unknown";
+        }
+}
+
+static const char *memory_state_color(int state)
+{
+        switch (state) {
+        case MEMORY_STATE_ONLINE:
+                return "#2e8b57";
+        case MEMORY_STATE_OFFLINE:
+                return "#c65d4b";
+        case MEMORY_STATE_GOING_OFFLINE:
+                return "#d6a23a";
+        default:
+                return "#808080";
+        }
+}
+
+static void print_memory_map_svg(struct lsmem *lsmem, const char *filename)
+{
+        FILE *out;
+        uint64_t min_addr = 0, max_addr = 0;
+        long double span;
+        const long double map_left = 60.0L;
+        const long double map_width = 880.0L;
+        int i;
+
+        if (lsmem->nmap_blocks <= 0)
+                errx(EXIT_FAILURE, _("no memory blocks available for SVG output"));
+
+        /* Find the minimum and maximum physical addresses */
+        for (i = 0; i < lsmem->nmap_blocks; i++) {
+                struct memory_block *blk = &lsmem->map_blocks[i];
+                uint64_t start = blk->index * lsmem->block_size;
+                uint64_t size = blk->count * lsmem->block_size;
+                uint64_t end;
+
+                if (size == 0)
+                        errx(EXIT_FAILURE, _("invalid memory block size"));
+
+                end = start + (size - 1);
+
+                if (i == 0 || start < min_addr)
+                        min_addr = start;
+                if (i == 0 || end > max_addr)
+                        max_addr = end;
+        }
+
+        /* Calculate the total physical address range */
+        span = (long double)(max_addr - min_addr) + 1.0L;
+
+        out = fopen(filename, "w");
+        if (!out)
+                err(EXIT_FAILURE, _("cannot open %s"), filename);
+
+        /* Write SVG header */
+        fprintf(out, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        fprintf(out,
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" "
+                "width=\"1000\" height=\"235\" viewBox=\"0 0 1000 235\">\n");
+
+        fprintf(out,
+                "  <rect width=\"100%%\" height=\"100%%\" fill=\"#ffffff\" />\n");
+
+        fprintf(out,
+                "  <text x=\"60\" y=\"38\" font-size=\"22\" "
+                "font-family=\"sans-serif\">Physical Memory Map</text>\n");
+
+        fprintf(out,
+                "  <text x=\"60\" y=\"60\" font-size=\"12\" "
+                "font-family=\"monospace\">"
+                "0x%016" PRIx64 " - 0x%016" PRIx64
+                "</text>\n", min_addr, max_addr);
+
+        /* Draw the background of the memory map */
+        fprintf(out,
+                "  <rect x=\"%.2Lf\" y=\"82\" width=\"%.2Lf\" "
+                "height=\"48\" fill=\"#f0f0f0\" "
+                "stroke=\"#cccccc\" />\n",
+                map_left, map_width);
+
+        /* Draw each memory block */
+        for (i = 0; i < lsmem->nmap_blocks; i++) {
+                struct memory_block *blk = &lsmem->map_blocks[i];
+                uint64_t start = blk->index * lsmem->block_size;
+                uint64_t size = blk->count * lsmem->block_size;
+                uint64_t end = start + (size - 1);
+
+                long double x = map_left +
+                        ((long double)(start - min_addr) / span) * map_width;
+                long double width =
+                        ((long double)size / span) * map_width;
+
+                fprintf(out,
+                        "  <rect x=\"%.2Lf\" y=\"82\" width=\"%.2Lf\" "
+                        "height=\"48\" fill=\"%s\" "
+                        "stroke=\"#ffffff\" stroke-width=\"1\">\n",
+                        x, width, memory_state_color(blk->state));
+
+                fprintf(out,
+                        "    <title>0x%016" PRIx64 "-0x%016" PRIx64
+                        " | %s | %" PRIu64 " bytes</title>\n",
+                        start, end, memory_state_name(blk->state), size);
+
+				fprintf(out, "  </rect>\n");
+
+				/* Display block number and size when there is enough space */
+				if (width >= 90.0L) {
+					char *block_label = NULL;
+					char *size_label;
+
+					if (blk->count == 1)
+							xasprintf(&block_label, "Block %"PRIu64,
+									blk->index);
+					else
+							xasprintf(&block_label, "Block %"PRIu64"-%"PRIu64,
+									blk->index,
+									blk->index + blk->count - 1);
+
+					size_label = size_to_human_string(SIZE_SUFFIX_1LETTER, size);
+
+					fprintf(out,
+							"    <text x=\"%.2Lf\" y=\"101\" "
+							"text-anchor=\"middle\" "
+							"font-family=\"sans-serif\" font-size=\"11\" "
+							"font-weight=\"bold\" fill=\"#ffffff\">"
+							"%s</text>\n",
+							x + width / 2.0L, block_label);
+
+					if (size_label)
+							fprintf(out,
+									"    <text x=\"%.2Lf\" y=\"116\" "
+									"text-anchor=\"middle\" "
+									"font-family=\"sans-serif\" font-size=\"11\" "
+									"fill=\"#ffffff\">%s</text>\n",
+									x + width / 2.0L, size_label);
+
+					free(block_label);
+					free(size_label);
+				}
+        }
+
+        /* Display address labels */
+        fprintf(out,
+                "  <text x=\"60\" y=\"155\" font-size=\"11\" "
+                "font-family=\"monospace\">0x%016" PRIx64 "</text>\n",
+                min_addr);
+
+        fprintf(out,
+                "  <text x=\"940\" y=\"155\" text-anchor=\"end\" "
+                "font-size=\"11\" font-family=\"monospace\">"
+                "0x%016" PRIx64 "</text>\n", max_addr);
+
+        /* Draw the state legend */
+		fprintf(out,
+				"  <g font-family=\"sans-serif\" font-size=\"12\">\n"
+				"    <rect x=\"60\" y=\"185\" width=\"14\" height=\"14\" "
+				"fill=\"#2e8b57\" />\n"
+				"    <text x=\"80\" y=\"197\">Online</text>\n"
+				"    <rect x=\"200\" y=\"185\" width=\"14\" height=\"14\" "
+				"fill=\"#c65d4b\" />\n"
+				"    <text x=\"220\" y=\"197\">Offline</text>\n"
+				"    <rect x=\"360\" y=\"185\" width=\"14\" height=\"14\" "
+				"fill=\"#d6a23a\" />\n"
+				"    <text x=\"380\" y=\"197\">Going offline</text>\n"
+				"    <rect x=\"580\" y=\"185\" width=\"14\" height=\"14\" "
+				"fill=\"#808080\" />\n"
+                "    <text x=\"600\" y=\"197\">Unknown</text>\n"
+				"    <rect x=\"760\" y=\"185\" width=\"14\" height=\"14\" "
+				"fill=\"#f0f0f0\" stroke=\"#cccccc\" />\n"
+				"    <text x=\"780\" y=\"197\">No memory block</text>\n"
+				"  </g>\n");
+
+        fprintf(out, "</svg>\n");
+
+        if (fclose(out) != 0)
+                err(EXIT_FAILURE, _("failed to write SVG file %s"), filename);
+}
+
 static int memory_block_get_node(struct lsmem *lsmem, char *name)
 {
 	struct dirent *de;
@@ -549,6 +741,7 @@ static void free_info(struct lsmem *lsmem)
 	if (!lsmem)
 		return;
 	free(lsmem->blocks);
+	free(lsmem->map_blocks);
 	for (i = 0; i < lsmem->ndirs; i++)
 		free(lsmem->dirs[i]);
 	free(lsmem->dirs);
@@ -578,7 +771,7 @@ static void read_memconfig(struct lsmem *lsmem)
 
 static void read_info(struct lsmem *lsmem)
 {
-	struct memory_block blk;
+	struct memory_block blk, *map_curr;
 	char buf[128], *name;
 	int i, num_dirs;
 
@@ -605,6 +798,22 @@ static void read_info(struct lsmem *lsmem)
 			lsmem->mem_online += lsmem->block_size;
 		else
 			lsmem->mem_offline += lsmem->block_size;
+		if (lsmem->want_map_svg) {
+			map_curr = lsmem->nmap_blocks > 0 ?
+				&lsmem->map_blocks[lsmem->nmap_blocks - 1] : NULL;
+
+			if (!lsmem->list_all && map_curr &&
+				map_curr->index + map_curr->count == blk.index &&
+				map_curr->state == blk.state) {
+					map_curr->count++;
+			} else {
+				lsmem->nmap_blocks++;
+				lsmem->map_blocks = xreallocarray(lsmem->map_blocks,
+													lsmem->nmap_blocks,
+													sizeof(blk));
+				lsmem->map_blocks[lsmem->nmap_blocks - 1] = blk;
+			}
+		}
 		if (is_mergeable(lsmem, &blk)) {
 			lsmem->blocks[lsmem->nblocks - 1].count++;
 			continue;
@@ -671,6 +880,7 @@ static void __attribute__((__noreturn__)) usage(void)
 	fputs(_("     --annotate[=<when>]   annotate columns with a tooltip (always|never|auto)\n"), out);
 	fputs(_(" -b, --bytes               print SIZE in bytes, not in human readable format\n"), out);
 	fputs(_(" -J, --json                use JSON output format\n"), out);
+	fputs(_("     --map-svg <file>      generate a physical memory map in SVG format\n"), out);
 	fputs(_(" -n, --noheadings          don't print headings\n"), out);
 	fputs(_(" -o, --output <list>       output columns\n"), out);
 	fputs(_("     --output-all          output all columns\n"), out);
@@ -700,6 +910,7 @@ int main(int argc, char **argv)
 		}, *lsmem = &_lsmem;
 
 	const char *outarg = NULL, *splitarg = NULL, *prefix = NULL, *annotate_opt_arg = NULL;
+	const char *map_svg_file = NULL;
 	int c;
 	size_t i;
 
@@ -707,6 +918,7 @@ int main(int argc, char **argv)
 		LSMEM_OPT_SUMARRY = CHAR_MAX + 1,
 		OPT_OUTPUT_ALL,
 		OPT_ANNOTATE,
+		OPT_MAP_SVG,
 	};
 
 	static const struct option longopts[] = {
@@ -715,6 +927,7 @@ int main(int argc, char **argv)
 		{"bytes",	no_argument,		NULL, 'b'},
 		{"help",	no_argument,		NULL, 'h'},
 		{"json",	no_argument,		NULL, 'J'},
+		{"map-svg",	required_argument,	NULL, OPT_MAP_SVG},
 		{"noheadings",	no_argument,		NULL, 'n'},
 		{"output",	required_argument,	NULL, 'o'},
 		{"output-all",	no_argument,		NULL, OPT_OUTPUT_ALL},
@@ -743,6 +956,7 @@ int main(int argc, char **argv)
 		err_exclusive_options(c, longopts, excl, excl_st);
 
 		switch (c) {
+
 		case 'a':
 			lsmem->list_all = 1;
 			break;
@@ -752,6 +966,10 @@ int main(int argc, char **argv)
 		case 'J':
 			lsmem->json = 1;
 			lsmem->want_summary = 0;
+			break;
+		case OPT_MAP_SVG:
+			map_svg_file = optarg;
+			lsmem->want_map_svg = true;
 			break;
 		case 'n':
 			lsmem->noheadings = 1;
@@ -839,7 +1057,15 @@ int main(int argc, char **argv)
 	if (lsmem->want_table == 0 && lsmem->want_summary) {
 		read_basic_info(lsmem);
 		read_info(lsmem);
+
+		if (map_svg_file)
+			print_memory_map_svg(lsmem, map_svg_file);
 		print_summary(lsmem);
+
+		ul_unref_path(lsmem->sysmem);
+		ul_unref_path(lsmem->sysmemconfig);
+		free_info(lsmem);
+
 		return EXIT_SUCCESS;
 	}
 
@@ -922,11 +1148,12 @@ int main(int argc, char **argv)
 		/* follow output columns */
 		set_split_policy(lsmem, columns, ncolumns);
 
-	/*
-	 * Read data and print output
-	 */
+	/* Read data and print output */
 	read_basic_info(lsmem);
 	read_info(lsmem);
+
+	if (map_svg_file)
+		print_memory_map_svg(lsmem, map_svg_file);
 
 	if (lsmem->want_table) {
 		fill_scols_table(lsmem);

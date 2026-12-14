@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="235" viewBox="0 0 1000 235">
+  <rect width="100%" height="100%" fill="#ffffff" />
+  <text x="60" y="38" font-size="22" font-family="sans-serif">Physical Memory Map</text>
+  <text x="60" y="60" font-size="12" font-family="monospace">0x0000000000000000 - 0x000000003fffffff</text>
+  <rect x="60.00" y="82" width="880.00" height="48" fill="#f0f0f0" stroke="#cccccc" />
+  <rect x="60.00" y="82" width="880.00" height="48" fill="#2e8b57" stroke="#ffffff" stroke-width="1">
+    <title>0x0000000000000000-0x000000003fffffff | online | 1073741824 bytes</title>
+  </rect>
+    <text x="500.00" y="101" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="bold" fill="#ffffff">Block 0-7</text>
+    <text x="500.00" y="116" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#ffffff">1G</text>
+  <text x="60" y="155" font-size="11" font-family="monospace">0x0000000000000000</text>
+  <text x="940" y="155" text-anchor="end" font-size="11" font-family="monospace">0x000000003fffffff</text>
+  <g font-family="sans-serif" font-size="12">
+    <rect x="60" y="185" width="14" height="14" fill="#2e8b57" />
+    <text x="80" y="197">Online</text>
+    <rect x="200" y="185" width="14" height="14" fill="#c65d4b" />
+    <text x="220" y="197">Offline</text>
+    <rect x="360" y="185" width="14" height="14" fill="#d6a23a" />
+    <text x="380" y="197">Going offline</text>
+    <rect x="580" y="185" width="14" height="14" fill="#808080" />
+    <text x="600" y="197">Unknown</text>
+    <rect x="760" y="185" width="14" height="14" fill="#f0f0f0" stroke="#cccccc" />
+    <text x="780" y="197">No memory block</text>
+  </g>
+</svg>
